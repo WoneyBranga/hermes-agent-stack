@@ -1,0 +1,22 @@
+# Secrets
+.env
+
+# Persistent volumes — config, sessions, state DBs, browser cache.
+# Cada Hermes monta ./data/hermes-<nome> em /opt/data. Reproduzível
+# do zero: o entrypoint do Hermes e o x-hermes-bootstrap recriam o
+# que precisa.
+data/
+
+# Vendor tree — clone do upstream NousResearch/hermes-agent.
+# Não fica versionado aqui; o README documenta como cloná-lo.
+# Se preferir pinar via submodule, remova esta linha e adicione
+# via `git submodule add`.
+hermes-agent/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo

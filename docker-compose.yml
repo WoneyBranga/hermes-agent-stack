@@ -1,0 +1,217 @@
+# Bootstrap idempotente. Roda em cada subida de Hermes, antes do gateway:
+#   1. Baixa o Chromium do agent-browser para /opt/data/.agent-browser
+#      (volume persistente) na primeira vez.
+#   2. Reescreve provider/base_url/model no /opt/data/config.yaml gerado
+#      pelo entrypoint do Hermes, que por padrão aponta para OpenRouter.
+# Idempotente: ambos checam um marcador antes de agir, então a partir da
+# segunda subida o startup pula direto para `hermes gateway run`. Mantém
+# o vendor tree (./hermes-agent) intocado.
+x-hermes-bootstrap: &hermes-bootstrap
+  - bash
+  - -c
+  - |-
+    set -e
+
+    ab_dir="$${HOME:-/opt/data}/.agent-browser/browsers"
+    if [ ! -d "$$ab_dir" ] || [ -z "$$(ls -A "$$ab_dir" 2>/dev/null)" ]; then
+      echo "[browser-init] Installing agent-browser Chromium into $$ab_dir"
+      (cd /opt/hermes && npx agent-browser install)
+    fi
+
+    cfg=/opt/data/config.yaml
+    if [ -f "$$cfg" ] && grep -q 'default: "anthropic/claude-opus-4.6"' "$$cfg"; then
+      echo "[config-init] Patching $$cfg to use LiteLLM endpoint"
+      sed -i \
+        -e 's|default: "anthropic/claude-opus-4.6"|default: "'"$${HERMES_MODEL:-gemini-flash-lite}"'"|' \
+        -e '/# Can also be overridden with --provider flag/{n;s|provider: "auto"|provider: "custom"|;}' \
+        -e 's|base_url: "https://openrouter.ai/api/v1"|base_url: "http://litellm:4000/v1"|' \
+        "$$cfg"
+    fi
+
+    exec hermes gateway run
+
+services:
+  # =========================================================
+  # PostgreSQL do LiteLLM
+  # =========================================================
+  litellm-db:
+    image: postgres:16-alpine
+    container_name: litellm-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: "${LITELLM_POSTGRES_USER}"
+      POSTGRES_PASSWORD: "${LITELLM_POSTGRES_PASSWORD}"
+      POSTGRES_DB: "${LITELLM_POSTGRES_DB}"
+    volumes:
+      - litellm-postgres-data:/var/lib/postgresql/data
+    networks:
+      - ai-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${LITELLM_POSTGRES_USER} -d ${LITELLM_POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  # =========================================================
+  # LiteLLM Gateway
+  # =========================================================
+  litellm:
+    image: docker.litellm.ai/berriai/litellm-database:main-latest
+    container_name: litellm
+    restart: unless-stopped
+    depends_on:
+      litellm-db:
+        condition: service_healthy
+    ports:
+      - "${LITELLM_PORT:-4000}:4000"
+    volumes:
+      - ./litellm/litellm_config.yaml:/app/config.yaml:ro
+    environment:
+      DATABASE_URL: "postgresql://${LITELLM_POSTGRES_USER}:${LITELLM_POSTGRES_PASSWORD}@litellm-db:5432/${LITELLM_POSTGRES_DB}"
+      LITELLM_MASTER_KEY: "${LITELLM_MASTER_KEY}"
+      LITELLM_SALT_KEY: "${LITELLM_SALT_KEY}"
+      GEMINI_API_KEY: "${GEMINI_API_KEY}"
+      STORE_MODEL_IN_DB: "true"
+    command: ["--config", "/app/config.yaml", "--port", "4000", "--num_workers", "2"]
+    networks:
+      - ai-net
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:4000/health/readiness', timeout=3)\""]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+
+  # =========================================================
+  # Open WebUI
+  # =========================================================
+  open-webui:
+    image: ghcr.io/open-webui/open-webui:main
+    container_name: open-webui-hermes
+    restart: unless-stopped
+    ports:
+      - "${OPEN_WEBUI_PORT:-3000}:8080"
+    volumes:
+      - open-webui-data:/app/backend/data
+    environment:
+      ENABLE_OLLAMA_API: "false"
+
+      # Conexão inicial automática.
+      # Depois adicione Hermes IP e Hermes DEV pela tela Admin do Open WebUI.
+      OPENAI_API_BASE_URL: "http://hermes-tx:8642/v1"
+      OPENAI_API_KEY: "${HERMES_TX_GATEWAY_KEY}"
+    depends_on:
+      - hermes-tx
+      - hermes-ip
+      - hermes-dev
+    networks:
+      - ai-net
+
+  # =========================================================
+  # Hermes TX
+  # =========================================================
+  hermes-tx:
+    build:
+      context: ./hermes-agent
+    image: hermes-agent-local
+    container_name: hermes-tx
+    restart: unless-stopped
+    volumes:
+      - ./data/hermes-tx:/opt/data
+    environment:
+      HERMES_UID: "${HERMES_UID:-10000}"
+      HERMES_GID: "${HERMES_GID:-10000}"
+
+      API_SERVER_ENABLED: "true"
+      API_SERVER_HOST: "0.0.0.0"
+      API_SERVER_PORT: "8642"
+      API_SERVER_KEY: "${HERMES_TX_GATEWAY_KEY}"
+      API_SERVER_MODEL_NAME: "Hermes TX"
+
+      HERMES_INFERENCE_PROVIDER: "custom"
+      CUSTOM_BASE_URL: "${LITELLM_BASE_URL}"
+      OPENAI_API_KEY: "${LITELLM_TX_API_KEY}"
+      HERMES_MODEL: "${HERMES_TX_MODEL}"
+    command: *hermes-bootstrap
+    ports:
+      - "127.0.0.1:8642:8642"
+    depends_on:
+      litellm:
+        condition: service_healthy
+    networks:
+      - ai-net
+
+  # =========================================================
+  # Hermes IP
+  # =========================================================
+  hermes-ip:
+    image: hermes-agent-local
+    container_name: hermes-ip
+    restart: unless-stopped
+    volumes:
+      - ./data/hermes-ip:/opt/data
+    environment:
+      HERMES_UID: "${HERMES_UID:-10000}"
+      HERMES_GID: "${HERMES_GID:-10000}"
+
+      API_SERVER_ENABLED: "true"
+      API_SERVER_HOST: "0.0.0.0"
+      API_SERVER_PORT: "8642"
+      API_SERVER_KEY: "${HERMES_IP_GATEWAY_KEY}"
+      API_SERVER_MODEL_NAME: "Hermes IP"
+
+      HERMES_INFERENCE_PROVIDER: "custom"
+      CUSTOM_BASE_URL: "${LITELLM_BASE_URL}"
+      OPENAI_API_KEY: "${LITELLM_IP_API_KEY}"
+      HERMES_MODEL: "${HERMES_IP_MODEL}"
+    command: *hermes-bootstrap
+    ports:
+      - "127.0.0.1:8643:8642"
+    depends_on:
+      litellm:
+        condition: service_healthy
+      hermes-tx:
+        condition: service_started
+    networks:
+      - ai-net
+
+  # =========================================================
+  # Hermes DEV
+  # =========================================================
+  hermes-dev:
+    image: hermes-agent-local
+    container_name: hermes-dev
+    restart: unless-stopped
+    volumes:
+      - ./data/hermes-dev:/opt/data
+    environment:
+      HERMES_UID: "${HERMES_UID:-10000}"
+      HERMES_GID: "${HERMES_GID:-10000}"
+
+      API_SERVER_ENABLED: "true"
+      API_SERVER_HOST: "0.0.0.0"
+      API_SERVER_PORT: "8642"
+      API_SERVER_KEY: "${HERMES_DEV_GATEWAY_KEY}"
+      API_SERVER_MODEL_NAME: "Hermes DEV"
+
+      HERMES_INFERENCE_PROVIDER: "custom"
+      CUSTOM_BASE_URL: "${LITELLM_BASE_URL}"
+      OPENAI_API_KEY: "${LITELLM_DEV_API_KEY}"
+      HERMES_MODEL: "${HERMES_DEV_MODEL}"
+    command: *hermes-bootstrap
+    ports:
+      - "127.0.0.1:8644:8642"
+    depends_on:
+      litellm:
+        condition: service_healthy
+      hermes-tx:
+        condition: service_started
+    networks:
+      - ai-net
+
+networks:
+  ai-net:
+    driver: bridge
+
+volumes:
+  open-webui-data:
+  litellm-postgres-data:
