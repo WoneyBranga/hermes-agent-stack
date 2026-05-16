@@ -1,0 +1,79 @@
+# LibreChat config
+# Docs: https://www.librechat.ai/docs/configuration/librechat_yaml
+#
+# Cada Hermes Gateway expõe uma API OpenAI-compatível em
+# http://hermes-<nome>:8642/v1 autenticada com a HERMES_*_GATEWAY_KEY.
+# Aqui registramos cada um como um "custom endpoint" do LibreChat,
+# análogo a como o Open WebUI consome.
+#
+# Também expomos o LiteLLM diretamente para conseguir falar com os
+# modelos crus (sem passar pela camada Hermes) — útil para debug.
+
+version: 1.2.4
+cache: true
+
+# Aceita arquivos enviados pelo chat. Limites bem conservadores.
+fileConfig:
+  endpoints:
+    default:
+      fileLimit: 5
+      fileSizeLimit: 20
+      totalSizeLimit: 50
+
+interface:
+  privacyPolicy:
+    externalUrl: "https://librechat.ai/privacy-policy"
+    openNewTab: true
+  termsOfService:
+    externalUrl: "https://librechat.ai/tos"
+    openNewTab: true
+
+endpoints:
+  custom:
+    - name: "Hermes TX"
+      apiKey: "${HERMES_TX_GATEWAY_KEY}"
+      baseURL: "http://hermes-tx:8642/v1"
+      models:
+        default: ["Hermes TX"]
+        fetch: false
+      titleConvo: true
+      titleModel: "Hermes TX"
+      modelDisplayLabel: "Hermes TX"
+      forcePrompt: false
+      summarize: false
+
+    - name: "Hermes IP"
+      apiKey: "${HERMES_IP_GATEWAY_KEY}"
+      baseURL: "http://hermes-ip:8642/v1"
+      models:
+        default: ["Hermes IP"]
+        fetch: false
+      titleConvo: true
+      titleModel: "Hermes IP"
+      modelDisplayLabel: "Hermes IP"
+      forcePrompt: false
+      summarize: false
+
+    - name: "Hermes DEV"
+      apiKey: "${HERMES_DEV_GATEWAY_KEY}"
+      baseURL: "http://hermes-dev:8642/v1"
+      models:
+        default: ["Hermes DEV"]
+        fetch: false
+      titleConvo: true
+      titleModel: "Hermes DEV"
+      modelDisplayLabel: "Hermes DEV"
+      forcePrompt: false
+      summarize: false
+
+    # Acesso direto ao LiteLLM (sem Hermes). Útil para comparar
+    # respostas crus vs. respostas dos agentes.
+    - name: "LiteLLM"
+      apiKey: "${LITELLM_MASTER_KEY}"
+      baseURL: "http://litellm:4000/v1"
+      models:
+        default: ["gemini-flash-lite", "gemini-flash"]
+        fetch: true
+      titleConvo: true
+      titleModel: "gemini-flash-lite"
+      modelDisplayLabel: "LiteLLM"

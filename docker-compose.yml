@@ -56,7 +56,7 @@ services:
   # LiteLLM Gateway
   # =========================================================
   litellm:
-    image: docker.litellm.ai/berriai/litellm-database:main-latest
+    image: docker.litellm.ai/berriai/litellm-database:v1.84.0
     container_name: litellm
     restart: unless-stopped
     depends_on:
@@ -85,7 +85,7 @@ services:
   # Open WebUI
   # =========================================================
   open-webui:
-    image: ghcr.io/open-webui/open-webui:main
+    image: ghcr.io/open-webui/open-webui:v0.9.5
     container_name: open-webui-hermes
     restart: unless-stopped
     ports:
@@ -103,6 +103,108 @@ services:
       - hermes-tx
       - hermes-ip
       - hermes-dev
+    networks:
+      - ai-net
+
+  # =========================================================
+  # LibreChat - MongoDB
+  # =========================================================
+  librechat-mongodb:
+    image: mongo:7
+    container_name: librechat-mongodb
+    restart: unless-stopped
+    command: mongod --noauth
+    volumes:
+      - librechat-mongodb-data:/data/db
+    networks:
+      - ai-net
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  # =========================================================
+  # LibreChat - Meilisearch (busca dentro das conversas)
+  # =========================================================
+  librechat-meilisearch:
+    image: getmeili/meilisearch:v1.12.3
+    container_name: librechat-meilisearch
+    restart: unless-stopped
+    environment:
+      MEILI_MASTER_KEY: "${MEILI_MASTER_KEY}"
+      MEILI_NO_ANALYTICS: "true"
+    volumes:
+      - librechat-meilisearch-data:/meili_data
+    networks:
+      - ai-net
+
+  # =========================================================
+  # LibreChat
+  # Segundo front-end, em paralelo ao Open WebUI.
+  # Os 3 Hermes aparecem como custom endpoints definidos em
+  # librechat/librechat.yaml.
+  # =========================================================
+  librechat:
+    image: ghcr.io/danny-avila/librechat:latest
+    container_name: librechat
+    restart: unless-stopped
+    ports:
+      - "${LIBRECHAT_PORT:-3080}:3080"
+    depends_on:
+      librechat-mongodb:
+        condition: service_healthy
+      hermes-tx:
+        condition: service_started
+      hermes-ip:
+        condition: service_started
+      hermes-dev:
+        condition: service_started
+    volumes:
+      - ./librechat/librechat.yaml:/app/librechat.yaml:ro
+      - librechat-images:/app/client/public/images
+      - librechat-uploads:/app/uploads
+      - librechat-logs:/app/api/logs
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "3080"
+      NODE_ENV: "production"
+
+      MONGO_URI: "mongodb://librechat-mongodb:27017/LibreChat"
+      CONFIG_PATH: "/app/librechat.yaml"
+
+      DOMAIN_CLIENT: "${LIBRECHAT_DOMAIN_CLIENT:-http://localhost:3080}"
+      DOMAIN_SERVER: "${LIBRECHAT_DOMAIN_SERVER:-http://localhost:3080}"
+
+      # Apenas endpoints custom do librechat.yaml. Built-ins
+      # (OpenAI/Anthropic/Google/etc.) ficam ocultos porque
+      # não temos credenciais para eles.
+      ENDPOINTS: "custom"
+
+      # Auth
+      ALLOW_REGISTRATION: "${LIBRECHAT_ALLOW_REGISTRATION:-true}"
+      ALLOW_EMAIL_LOGIN: "true"
+      ALLOW_SOCIAL_LOGIN: "false"
+      ALLOW_SOCIAL_REGISTRATION: "false"
+
+      # Secrets — TROQUE em produção. Geradas com openssl rand -hex.
+      CREDS_KEY: "${LIBRECHAT_CREDS_KEY}"
+      CREDS_IV: "${LIBRECHAT_CREDS_IV}"
+      JWT_SECRET: "${LIBRECHAT_JWT_SECRET}"
+      JWT_REFRESH_SECRET: "${LIBRECHAT_JWT_REFRESH_SECRET}"
+
+      # Pass-through das gateway keys; o librechat.yaml interpola
+      # essas variáveis em runtime para cada custom endpoint.
+      HERMES_TX_GATEWAY_KEY: "${HERMES_TX_GATEWAY_KEY}"
+      HERMES_IP_GATEWAY_KEY: "${HERMES_IP_GATEWAY_KEY}"
+      HERMES_DEV_GATEWAY_KEY: "${HERMES_DEV_GATEWAY_KEY}"
+      LITELLM_MASTER_KEY: "${LITELLM_MASTER_KEY}"
+
+      # Meilisearch
+      SEARCH: "true"
+      MEILI_HOST: "http://librechat-meilisearch:7700"
+      MEILI_MASTER_KEY: "${MEILI_MASTER_KEY}"
+      MEILI_NO_ANALYTICS: "true"
     networks:
       - ai-net
 
@@ -215,3 +317,8 @@ networks:
 volumes:
   open-webui-data:
   litellm-postgres-data:
+  librechat-mongodb-data:
+  librechat-meilisearch-data:
+  librechat-images:
+  librechat-uploads:
+  librechat-logs:
