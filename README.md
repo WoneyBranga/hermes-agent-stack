@@ -5,35 +5,57 @@ Stack Docker Compose para rodar **dois front-ends** — [Open WebUI](https://git
 ## Arquitetura
 
 ```
-                          Browser
-                ┌────────────┴────────────┐
-                ▼                         ▼
-       Open WebUI :3000           LibreChat :3080
-                │                         │
-                └─────────────┬───────────┘
-                              │
-        ┌─────────────────────┼─────────────────────┐
-        ▼                     ▼                     ▼
-   hermes-tx            hermes-ip            hermes-dev      (OpenAI-compat API
-   :8642                :8643                :8644            via API_SERVER_KEY)
-        │                     │                     │
-        └─────────────────────┼─────────────────────┘
-                              ▼
-                         LiteLLM :4000                       (virtual keys
-                              │                               por agente)
-                              ▼
-                         Provider real
-                        (Google Gemini)
-                              │
-                              ▼
-                       litellm-db (Postgres)
+                                  Browser
+                          ┌──────────┴──────────┐
+                          ▼                     ▼
+                 ┌─────────────────┐   ┌─────────────────┐
+                 │  Open WebUI     │   │   LibreChat     │
+                 │     :3000       │   │     :3080       │
+                 └────────┬────────┘   └────────┬────────┘
+                          │                     │
+                          │   Auth: Bearer      │
+                          │   API_SERVER_KEY    │
+                          ▼                     ▼
+        ┌──────────────────────────────────────────────────────┐
+        │   ┌──────────┐    ┌──────────┐    ┌──────────┐       │
+        │   │hermes-tx │    │hermes-ip │    │hermes-dev│       │  Hermes agents
+        │   │  :8642   │    │  :8643   │    │  :8644   │       │  (OpenAI-compat)
+        │   └────┬─────┘    └────┬─────┘    └────┬─────┘       │
+        └────────┼───────────────┼────────────────┼────────────┘
+                 │               │                │
+                 │  Auth: virtual key (LITELLM_*_API_KEY)
+                 │               │                │
+                 └───────────────┼────────────────┘
+                                 ▼
+                     ┌───────────────────────┐         ┌────────────────┐
+                     │   LiteLLM  :4000      │ ◀─────▶ │  litellm-db    │
+                     │  (proxy + virt. keys) │ storage │   (Postgres)   │
+                     └───────────┬───────────┘         └────────────────┘
+                                 │     ▲
+                                 │     └─── LibreChat também fala direto aqui
+                                 │          (endpoint "LiteLLM" no librechat.yaml)
+                                 ▼
+                        ┌───────────────────┐
+                        │     Provider      │
+                        │   Google Gemini   │
+                        └───────────────────┘
 
+  Suporte do LibreChat:  librechat-mongodb  (conversas, usuários, sessões)
+                         librechat-meilisearch  (busca full-text)
 
-  LibreChat também usa:  librechat-mongodb (estado)
-                         librechat-meilisearch (busca)
+  Estado dos Hermes:     ./data/hermes-{tx,ip,dev}/  (config, skills, browser cache)
 ```
 
-Cada Hermes é um agente independente com seu próprio estado, histórico, ferramentas e config. O LiteLLM centraliza credenciais do provider real e habilita uso por chave, rate-limit e troca de provider sem mexer nos agentes.
+**Camadas de auth (independentes):**
+
+| Hop                   | Credencial                          | Onde configurar         |
+|-----------------------|-------------------------------------|-------------------------|
+| Front-end → Hermes    | `HERMES_*_GATEWAY_KEY` (API_SERVER_KEY) | `.env` + `librechat.yaml` |
+| Hermes → LiteLLM      | `LITELLM_*_API_KEY` (virtual key)   | `.env` (gerado na UI)   |
+| LibreChat → LiteLLM   | `LITELLM_MASTER_KEY` (atalho direto) | `.env`                  |
+| LiteLLM → Provider    | `GEMINI_API_KEY` (ou outro)         | `.env`                  |
+
+Cada Hermes é um agente independente com seu próprio estado, histórico, ferramentas e config. O LiteLLM centraliza credenciais do provider real e habilita uso por chave, rate-limit e troca de provider sem mexer nos agentes. Os dois front-ends rodam em paralelo contra os mesmos agentes — você escolhe pela UI que preferir.
 
 ## Pré-requisitos
 
