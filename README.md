@@ -1,29 +1,36 @@
 # Hermes Stack
 
-Stack Docker Compose para rodar um front [Open WebUI](https://github.com/open-webui/open-webui) controlando múltiplos agentes [Hermes](https://github.com/NousResearch/hermes-agent) através de um proxy [LiteLLM](https://github.com/BerriAI/litellm).
+Stack Docker Compose para rodar **dois front-ends** — [Open WebUI](https://github.com/open-webui/open-webui) e [LibreChat](https://github.com/danny-avila/LibreChat) — controlando múltiplos agentes [Hermes](https://github.com/NousResearch/hermes-agent) através de um proxy [LiteLLM](https://github.com/BerriAI/litellm).
 
 ## Arquitetura
 
 ```
-                    Browser
-                       │
-                       ▼
-               Open WebUI :3000
-        │                │                │
-        ▼                ▼                ▼
-   hermes-tx        hermes-ip        hermes-dev      (OpenAI-compat API
-   :8642            :8643            :8644            via API_SERVER_KEY)
-        │                │                │
-        └────────────────┼────────────────┘
-                         ▼
-                    LiteLLM :4000                    (virtual keys
-                         │                            por agente)
-                         ▼
-                    Provider real
-                   (Google Gemini)
-                         │
-                         ▼
-                  litellm-db (Postgres)
+                          Browser
+                ┌────────────┴────────────┐
+                ▼                         ▼
+       Open WebUI :3000           LibreChat :3080
+                │                         │
+                └─────────────┬───────────┘
+                              │
+        ┌─────────────────────┼─────────────────────┐
+        ▼                     ▼                     ▼
+   hermes-tx            hermes-ip            hermes-dev      (OpenAI-compat API
+   :8642                :8643                :8644            via API_SERVER_KEY)
+        │                     │                     │
+        └─────────────────────┼─────────────────────┘
+                              ▼
+                         LiteLLM :4000                       (virtual keys
+                              │                               por agente)
+                              ▼
+                         Provider real
+                        (Google Gemini)
+                              │
+                              ▼
+                       litellm-db (Postgres)
+
+
+  LibreChat também usa:  librechat-mongodb (estado)
+                         librechat-meilisearch (busca)
 ```
 
 Cada Hermes é um agente independente com seu próprio estado, histórico, ferramentas e config. O LiteLLM centraliza credenciais do provider real e habilita uso por chave, rate-limit e troca de provider sem mexer nos agentes.
@@ -71,6 +78,9 @@ Edite o `.env` e preencha:
 - `LITELLM_MASTER_KEY`, `LITELLM_SALT_KEY`, `LITELLM_POSTGRES_PASSWORD` — defina valores únicos (use `openssl rand -hex 32` e prefixe com `sk-` quando aplicável)
 - `HERMES_TX_GATEWAY_KEY`, `HERMES_IP_GATEWAY_KEY`, `HERMES_DEV_GATEWAY_KEY` — gere strings únicas no formato `sk-...`
 - `HERMES_UID`, `HERMES_GID` — confira que batem com seu usuário no host (`id -u` / `id -g`)
+- `LIBRECHAT_CREDS_KEY`, `LIBRECHAT_JWT_SECRET`, `LIBRECHAT_JWT_REFRESH_SECRET` — `openssl rand -hex 32` (um para cada)
+- `LIBRECHAT_CREDS_IV` — `openssl rand -hex 16`
+- `MEILI_MASTER_KEY` — `openssl rand -hex 32`
 
 Deixe `LITELLM_TX_API_KEY`, `LITELLM_IP_API_KEY`, `LITELLM_DEV_API_KEY` em branco por enquanto — você gera no passo 5.
 
@@ -115,14 +125,26 @@ Acompanhe os logs:
 docker compose logs -f hermes-tx
 ```
 
-### 7. Use o Open WebUI
+### 7. Use os front-ends
 
-http://localhost:3000
+Você tem **dois** front-ends rodando em paralelo, ambos contra os mesmos agentes Hermes. Escolha o que preferir (ou use os dois).
+
+#### Open WebUI — http://localhost:3000
 
 Crie o usuário admin na primeira tela. A conexão inicial para o **Hermes TX** já vem configurada via env. Para adicionar **Hermes IP** e **Hermes DEV** manualmente: **Settings → Connections → OpenAI API → +**:
 
 - IP: URL `http://hermes-ip:8642/v1`, key = `HERMES_IP_GATEWAY_KEY`
 - DEV: URL `http://hermes-dev:8642/v1`, key = `HERMES_DEV_GATEWAY_KEY`
+
+#### LibreChat — http://localhost:3080
+
+Tudo já configurado em [`librechat/librechat.yaml`](librechat/librechat.yaml): **Hermes TX**, **Hermes IP**, **Hermes DEV** e um endpoint extra **LiteLLM** (acesso direto, sem agente). Crie a primeira conta na tela de cadastro (registro local habilitado por padrão; troque `LIBRECHAT_ALLOW_REGISTRATION=false` no `.env` depois do primeiro usuário se quiser fechar).
+
+Para adicionar/remover endpoints, edite `librechat/librechat.yaml` e:
+
+```sh
+docker compose restart librechat
+```
 
 ## Operação
 
@@ -201,6 +223,8 @@ hermes-stack/
 ├── .env.example                # template de variáveis
 ├── litellm/
 │   └── litellm_config.yaml     # catálogo de modelos do proxy
+├── librechat/
+│   └── librechat.yaml          # endpoints custom do LibreChat
 ├── data/                       # volumes persistentes (gitignored)
 │   ├── hermes-tx/
 │   ├── hermes-ip/
